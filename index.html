@@ -716,6 +716,52 @@ function openOCR(title,cb,choices){
   inp.click();
 }
 
+/* ================= SCREENSHOT UPLOAD ================= */
+const SHOT_RX={
+  kwh:/As\s*Per\s*EB\s*Meter\)\D{0,12}?(\d{3,7})/i,
+  kvah:/KVAH\W{0,4}As\s*Per\s*P[I1l]U[^)]*\)\D{0,12}?(\d{3,7})/i,
+  dg:/As\s*Per\s*HMR\)\D{0,12}?(\d{2,6})/i,
+  piu:/Hours\s*Reading\s*\(As\s*Per\s*P[I1l]U[^)]*\)\D{0,12}?(\d{2,6})/i,
+  fuel:/Tank\s*Balance\s*\(in\s*Lit\w*\)\D{0,12}?(\d{1,3}(?:\.\d+)?)/i
+};
+function parseShot(text){
+  const t=text.replace(/\s+/g,' '),o={};
+  for(const k in SHOT_RX){const m=t.match(SHOT_RX[k]);if(m)o[k]=m[1]}
+  const d=t.match(/(\d{2})\/(\d{2})\/(\d{4})\s+(\d{2}:\d{2})/);
+  if(d)o.dt=`${d[3]}-${d[2]}-${d[1]}T${d[4]}`;
+  return o;
+}
+function shotBox(){return `<div class="field"><button class="btn b-g" id="shotbtn" style="width:100%">${I.cam}Upload screenshots</button><input type="file" id="shotin" accept="image/*" multiple hidden><div class="hint" id="shotst">Choose all screenshots of this site together. Check the values before saving.</div></div>`}
+function bindShots(apply){
+  const btn=$('#shotbtn'),inp=$('#shotin'),st=$('#shotst');
+  btn.onclick=()=>{inp.value='';inp.click()};
+  inp.onchange=async()=>{
+    const files=[...inp.files];if(!files.length)return;
+    let w;btn.disabled=true;
+    try{
+      st.textContent='Starting reader (first time needs internet)…';
+      await loadScript(CDN.tess);
+      w=await withTimeout(Tesseract.createWorker('eng',1,{corePath:TESS_CORE}),120000,'Reader download timed out.');
+      let text='';
+      for(let i=0;i<files.length;i++){
+        st.textContent=`Reading screenshot ${i+1} of ${files.length}…`;
+        text+=' '+(await withTimeout(w.recognize(files[i]),60000,'Reading took too long.')).data.text;
+      }
+      if(st.isConnected)st.textContent=apply(parseShot(text));
+    }catch(e){st.textContent='Could not read the screenshots. '+(e.message||e)}
+    finally{btn.disabled=false;if(w)w.terminate()}
+  };
+}
+function fillShot(F,keys,r){
+  const got=[],miss=[];
+  if(r.dt){F.dt=r.dt;$('#f-dt').value=r.dt;$('#f-dt').onchange({target:$('#f-dt')})}
+  keys.forEach(([k,n])=>{
+    if(r[k]!=null){F[k]=r[k];$('#f-'+k).value=r[k];setSrc(F,k,'OCR');got.push(n)}
+    else{if(F.src[k]==='OCR'){F[k]='';$('#f-'+k).value='';setSrc(F,k,'MANUAL')}miss.push(n)}
+  });
+  return `Filled: ${got.join(', ')||'nothing'}.${miss.length?' Not found: '+miss.join(', ')+'.':''}${r.dt?'':' Set the date yourself.'} Check each value before saving.`;
+}
+
 /* estimate dialog */
 function showEstimate(sid,key,label,dt,cb){
   const e=estimateField(sid,key,dt);
@@ -781,6 +827,7 @@ function DieselPage(sid){
   render(header('Diesel Filling - '+site.name,'#/diesel')+`<div class="wrap">
     <div style="text-align:right;margin:-4px 0 6px"><a href="javascript:editSite('${sid}',true)" style="font-size:12.5px;color:var(--g1);font-weight:700">⚙ Site settings (${SC.rate} L/Hr${SC.tank?' · tank '+SC.tank+' L':''})</a></div>
     <div class="info" id="pinfo"></div>
+    ${shotBox()}
     <div class="field"><div class="lbl">Date &amp; Time</div><input class="inp sm" type="datetime-local" id="f-dt" value="${F.dt}"></div>
     ${rField('kwh','EB kWh Reading','', '')}
     ${rField('dg','DG Running Hours (HMR)','','',{est:false})}
@@ -793,6 +840,7 @@ function DieselPage(sid){
   </div>`,'home');
   const openHint=()=>{const p=P.prev,c=p&&isNum(p.data.closing)?+p.data.closing:null;$('#h-open').innerHTML=`<div class="l"><span>Previous closing balance${p?' ('+fmtD(p.dt)+')':''}</span><b style="color:${c==null?'var(--m)':c<0?'var(--r)':c>0?'var(--g1)':'var(--m)'}">${c==null?'— first record':(c>0?'+':c<0?'−':'')+fmtN(Math.abs(c),1)+' L'}</b></div><div class="hint" style="margin:2px 0 0">Opening = previous closing (or ${SC.opening} L for the first record). 0 and minus are allowed — edit if a dip shows otherwise.</div>`};
   hints();upd();openHint();
+  bindShots(r=>{const m=fillShot(F,[['kwh','EB kWh'],['dg','DG HMR'],['piu','PIU HMR']],r);upd();return m+(r.fuel!=null?` Tank balance in screenshot: ${r.fuel} L (compare with closing balance).`:'')+' Enter diesel filled yourself.'});
   $('#f-dt').onchange=e=>{F.dt=e.target.value||nowLocal();hints();openHint();if(!$('#f-opening').dataset.touched){const p=P.prev;F.opening=p&&isNum(p.data.closing)?+p.data.closing:SC.opening;$('#f-opening').value=F.opening}upd()};
   $$('[data-k]').forEach(el=>el.oninput=()=>{const k=el.dataset.k;F[k]=el.value;if(k==='opening')el.dataset.touched=1;if(['kwh','dg','piu'].includes(k))setSrc(F,k,'MANUAL');upd()});
   $$('[data-cam]').forEach(b=>b.onclick=()=>{const k=b.dataset.cam;openOCR({kwh:'EB kWh',dg:'DG HMR',piu:'PIU HMR'}[k],v=>{F[k]=v;$('#f-'+k).value=v;setSrc(F,k,'OCR');upd()})});
@@ -871,6 +919,7 @@ function EnergyPage(sid){
   }
   render(header('Energy Reading - '+site.name,'#/energy')+`<div class="wrap">
     <div class="info b" id="pinfo"></div>
+    ${shotBox()}
     <div class="field"><div class="lbl">Date &amp; Time</div><input class="inp sm" type="datetime-local" id="f-dt" value="${F.dt}"></div>
     ${rField('kwh','EB kWh Reading','','')}
     ${rField('kvah','EB kVAh Reading','','')}
@@ -883,6 +932,7 @@ function EnergyPage(sid){
     <div class="btns"><button class="btn b-g" id="save">${I.save}Save Record</button><button class="btn b-gr" id="clr">${I.clear}Clear</button></div>
   </div>`,'home');
   hints();opTable();
+  bindShots(r=>{const m=fillShot(F,[['kwh','EB kWh'],['kvah','EB kVAh'],['dg','DG HMR'],['piu','PIU HMR']],r);chk();return m});
   const chk=()=>['kwh','kvah','dg','piu'].forEach(k=>{const p=PV[k];const bad=isNum(F[k])&&p&&+F[k]<p.v;$('#f-'+k).classList.toggle('bad',!!bad);$('#e-'+k).textContent=bad?`Lower than previous reading (${fmtN(p.v)}). Check meter.`:''});
   $('#f-dt').onchange=e=>{F.dt=e.target.value||nowLocal();hints();opTable();chk()};
   $$('[data-k]').forEach(el=>el.oninput=()=>{const k=el.dataset.k;F[k]=el.value;setSrc(F,k,'MANUAL');chk()});
